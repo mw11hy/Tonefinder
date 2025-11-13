@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ToneFinder Pro | Interactive Fretboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body{background:radial-gradient(circle at top left,#0b0d0f 0%,#1a1c1e 100%);color:#e8eef0;font-family:Inter,system-ui,Arial;}
+    .glass{background:rgba(255,255,255,0.04);backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.06);box-shadow:0 8px 30px rgba(0,200,180,0.08);border-radius:16px}
+    .glow-text{background:linear-gradient(90deg,#00f5d4,#00c9a7);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+    .fretboard-wrapper{max-height:380px;overflow-y:auto;padding:12px;border-radius:12px}
+    .fret-row{display:flex;align-items:center;gap:8px}
+    .fret-number{width:36px;text-align:center;color:#9ca3af;font-size:0.85rem}
+    .string-col{display:flex;flex-direction:column;gap:6px}
+    .fret-cell{width:48px;height:34px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,0.02);border:1px solid rgba(255,255,255,0.02);cursor:pointer;transition:all .12s}
+    .fret-cell:hover{transform:translateY(-3px);box-shadow:0 6px 18px rgba(0,200,180,0.06)}
+    .fret-cell.active{background:linear-gradient(180deg,rgba(0,245,212,0.14),rgba(0,200,180,0.08));border-color:rgba(0,245,212,0.18);}
+    .fret-cell.muted{background:rgba(255,90,90,0.08);border-color:rgba(255,90,90,0.18)}
+    .controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+    .small-btn{padding:8px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.06);background:rgba(255,255,255,0.02);cursor:pointer}
+    .indicator{font-weight:600;color:#9ca3af}
+    .result-card{margin-top:14px;padding:16px;border-radius:12px;background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));border:1px solid rgba(255,255,255,0.03)}
+    @media (max-width:800px){.fret-cell{width:36px;height:30px}.fret-number{width:30px}}
+  </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-6">
+  <div class="w-full max-w-3xl glass p-6">
+    <nav class="flex items-center justify-between mb-4">
+      <h1 class="text-2xl font-bold glow-text">ToneFinder — Interactive Fretboard</h1>
+      <div class="controls">
+        <label class="indicator">Barre mode</label>
+        <input id="barreMode" type="checkbox" class="small-btn" />
+        <button id="resetBtn" class="small-btn">Reset</button>
+      </div>
+    </nav>
+
+    <section class="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div class="col-span-2">
+        <div class="flex items-center justify-between mb-3">
+          <div>
+            <div class="text-sm text-gray-300">Click frets to place fingers. Click again to clear. Use <strong>Barre mode</strong> to set a barre across all strings at a given fret.</div>
+          </div>
+          <div class="text-right">
+            <div id="detectedChord" class="text-2xl font-semibold glow-text">—</div>
+            <div id="candidates" class="text-sm text-gray-400 mt-1">No chord detected</div>
+          </div>
+        </div>
+
+        <div class="fretboard-wrapper" id="fretboardWrapper">
+          <!-- fretboard will be injected here -->
+        </div>
+
+        <div class="result-card">
+          <div class="flex items-center justify-between">
+            <div><strong>String Status</strong><div class="text-xs text-gray-400">Click a string header to mute/unmute (X)</div></div>
+            <div class="flex gap-4">
+              <div class="text-sm text-gray-300">Muted: <span id="mutedCount">0</span></div>
+              <div class="text-sm text-gray-300">Pressed: <span id="pressedCount">0</span></div>
+            </div>
+          </div>
+          <div id="stringStatus" class="mt-3 flex gap-3"></div>
+        </div>
+      </div>
+
+      <aside class="col-span-1">
+        <div class="result-card">
+          <h3 class="text-lg font-semibold mb-2">Current Diagram</h3>
+          <canvas id="liveDiagram" width="260" height="320"></canvas>
+          <div class="mt-3 text-sm text-gray-300">Scroll the fretboard to reach up to the 12th fret. Diagram updates live.</div>
+        </div>
+      </aside>
+    </section>
+  </div>
+
+<script>
+// --- Data and state ---
+const notes = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const tuning = ['E','A','D','G','B','E']; // strings 6 -> 1
+const NUM_FRETS = 12; // show frets 0..12
+let pressed = [null,null,null,null,null,null]; // fret numbers or null
+let muted = [false,false,false,false,false,false];
+
+const chordFormulas = {
+  'Major':[0,4,7],'Minor':[0,3,7],'Diminished':[0,3,6],'Augmented':[0,4,8],
+  '7th':[0,4,7,10],'Minor7':[0,3,7,10],'Sus2':[0,2,7],'Sus4':[0,5,7],'Add9':[0,4,7,14]
+};
+
+// --- Build fretboard UI ---
+const wrapper = document.getElementById('fretboardWrapper');
+function buildFretboard(){
+  wrapper.innerHTML='';
+  // header row: string labels
+  const header = document.createElement('div'); header.className='fret-row mb-2';
+  header.appendChild(document.createElement('div'));
+  for(let s=5;s>=0;s--){
+    const colHeader=document.createElement('div'); colHeader.style.width='48px'; colHeader.style.textAlign='center'; colHeader.style.color='#d1d5db'; colHeader.style.cursor='pointer';
+    colHeader.innerHTML= 'S'+(s+1)+'<div style="font-size:11px;color:#9ca3af">'+tuning[s]+'</div>';
+    colHeader.addEventListener('click',()=>{ muted[5-s]=!muted[5-s]; renderStringStatus(); computeChord(); renderLiveDiagram(); });
+    header.appendChild(colHeader);
+  }
+  wrapper.appendChild(header);
+
+  for(let fret=0;fret<=NUM_FRETS;fret++){
+    const row = document.createElement('div'); row.className='fret-row';
+    const num = document.createElement('div'); num.className='fret-number'; num.innerText = fret===0? 'nut' : fret;
+    row.appendChild(num);
+    for(let s=5;s>=0;s--){
+      const cell = document.createElement('div'); cell.className='fret-cell'; cell.dataset.string = s; cell.dataset.fret = fret;
+      if(pressed[5-s]===fret) cell.classList.add('active');
+      if(muted[5-s]) cell.classList.add('muted');
+      cell.innerHTML = (fret===0? (pressed[5-s]===0? '●':'') : (pressed[5-s]===fret? '●':''));
+      cell.addEventListener('click', (e)=>{
+        const barre = document.getElementById('barreMode').checked;
+        const stringIdx = 5 - parseInt(e.currentTarget.dataset.string);
+        const fretNum = parseInt(e.currentTarget.dataset.fret);
+        if(barre && fretNum>0){
+          // set barre across all non-muted strings
+          for(let i=0;i<6;i++) if(!muted[i]) pressed[i]=fretNum;
+        } else {
+          // toggle press on that string
+          if(pressed[stringIdx]===fretNum) pressed[stringIdx]=null; else pressed[stringIdx]=fretNum;
+        }
+        renderFretboard(); renderStringStatus(); computeChord(); renderLiveDiagram();
+      });
+      row.appendChild(cell);
+    }
+    wrapper.appendChild(row);
+  }
+}
+
+function renderFretboard(){
+  // update cells
+  const cells = wrapper.querySelectorAll('.fret-cell');
+  cells.forEach(c=>{
+    const s = 5-parseInt(c.dataset.string);
+    const f = parseInt(c.dataset.fret);
+    c.classList.toggle('active', pressed[s]===f);
+    c.classList.toggle('muted', muted[s]);
+    c.innerHTML = (f===0? (pressed[s]===0? '●':'') : (pressed[s]===f? '●':''));
+  });
+}
+
+function renderStringStatus(){
+  const status = document.getElementById('stringStatus'); status.innerHTML='';
+  let mutedCount=0, pressedCount=0;
+  for(let i=5;i>=0;i--){
+    const b=document.createElement('div'); b.style.minWidth='0'; b.style.width='100%'; b.style.textAlign='center'; b.style.padding='6px'; b.style.borderRadius='8px'; b.style.background='rgba(255,255,255,0.02)';
+    b.innerHTML = `<div style="font-size:12px;color:#9ca3af">S${i+1} (${tuning[i]})</div>` +
+                  `<div style="font-weight:700">${muted[i]? 'X' : (pressed[i]===null? 'open' : 'fret '+pressed[i])}</div>`;
+    b.addEventListener('click', ()=>{ muted[i]=!muted[i]; renderFretboard(); renderStringStatus(); computeChord(); renderLiveDiagram(); });
+    status.appendChild(b);
+    if(muted[i]) mutedCount++; if(pressed[i]!==null) pressedCount++;
+  }
+  document.getElementById('mutedCount').innerText = mutedCount;
+  document.getElementById('pressedCount').innerText = pressedCount;
+}
+
+// --- Chord detection ---
+function computeChord(){
+  // collect notes (exclude muted strings)
+  const noteSet = new Set();
+  for(let i=0;i<6;i++){
+    if(muted[i]) continue;
+    const fret = pressed[i];
+    if(fret===null) {
+      // open string
+      const idx = notes.indexOf(tuning[i]); noteSet.add(idx);
+    } else {
+      const idx = (notes.indexOf(tuning[i]) + fret) % 12; noteSet.add(idx);
+    }
+  }
+  const unique = Array.from(noteSet);
+  if(unique.length===0){ document.getElementById('detectedChord').innerText='—'; document.getElementById('candidates').innerText='No notes'; return; }
+
+  // scoring: for each root and chord formula compute match % and missing count
+  const candidates = [];
+  for(let root=0;root<12;root++){
+    for(const name in chordFormulas){
+      const formula = chordFormulas[name].map(iv => (iv+root)%12);
+      const matches = formula.filter(x => unique.includes(x)).length;
+      const score = matches / formula.length;
+      candidates.push({name: notes[root]+' '+name,score,matches,formula});
+    }
+  }
+  candidates.sort((a,b)=> b.score - a.score || b.matches - a.matches);
+  const best = candidates[0];
+  document.getElementById('detectedChord').innerText = best.score>0? best.name : 'Unknown';
+  const top = candidates.slice(0,5).filter(c=>c.score>0).map(c=>`${c.name} (${Math.round(c.score*100)}%)`);
+  document.getElementById('candidates').innerText = top.length? top.join(' • ') : 'No close matches';
+}
+
+// --- Live diagram drawing (larger, supports higher frets) ---
+const liveCanvas = document.getElementById('liveDiagram'); const lctx = liveCanvas.getContext('2d');
+function renderLiveDiagram(){
+  const w = liveCanvas.width, h = liveCanvas.height; lctx.clearRect(0,0,w,h);
+  // draw 6 vertical strings
+  const marginX = 40; const marginY = 30; const stringGap = (w - marginX*2)/5;
+  const fretGap = 28; const fretsToShow = NUM_FRETS;
+  // draw nut
+  lctx.fillStyle = '#111'; lctx.fillRect(marginX-6,marginY-6,w-marginX*2+12,4);
+  lctx.strokeStyle = '#777'; lctx.lineWidth = 1;
+  for(let i=0;i<6;i++){ const x = marginX + i*stringGap; lctx.beginPath(); lctx.moveTo(x,marginY); lctx.lineTo(x,marginY + fretGap*fretsToShow); lctx.stroke(); }
+  for(let f=0;f<=fretsToShow;f++){ const y = marginY + f*fretGap; lctx.beginPath(); lctx.moveTo(marginX,y); lctx.lineTo(w-marginX,y); lctx.stroke(); }
+  // draw pressed notes
+  for(let s=0;s<6;s++){
+    const x = marginX + s*stringGap; const fret = pressed[s];
+    if(muted[s]){
+      lctx.fillStyle = '#ff6b6b'; lctx.font = '14px Inter'; lctx.fillText('X', x-6, marginY-10);
+      continue;
+    }
+    if(fret===null){
+      lctx.fillStyle = '#9beccf'; lctx.font = '12px Inter'; lctx.fillText('O', x-6, marginY-10);
+      continue;
+    }
+    // if barre (same fret across multiple strings) draw rectangle
+    if(document.getElementById('barreMode').checked){
+      const allBarre = pressed.every(p=>p===pressed[0] || p===null);
+      // if user set barre earlier, we'll render specific f across strings where pressed equals that fret
+    }
+    if(pressed[s] && typeof pressed[s] === 'number'){
+      const fy = marginY + fretGap*pressed[s] - fretGap/2;
+      lctx.beginPath(); lctx.fillStyle = 'rgba(0,245,212,0.95)'; lctx.arc(x, fy, 8, 0, 2*Math.PI); lctx.fill();
+      lctx.fillStyle = '#012'; lctx.font = '10px Inter'; lctx.fillText((pressed[s]||0), x-6, fy+4);
+    }
+    // draw fret numbers on right
+  }
+}
+
+// --- Reset ---
+function resetAll(){ pressed = [null,null,null,null,null,null]; muted = [false,false,false,false,false,false]; renderFretboard(); renderStringStatus(); computeChord(); renderLiveDiagram(); }
+
+// --- Init ---
+buildFretboard(); renderStringStatus(); computeChord(); renderLiveDiagram();
+document.getElementById('resetBtn').addEventListener('click', resetAll);
+
+// expose helper for external use (debug)
+window.ToneFinder = {pressed,muted,computeChord,resetAll};
+</script>
+</body>
+</html>
